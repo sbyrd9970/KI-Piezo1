@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Sat Nov  1 11:23:54 2025
+
+@author: jan
+edited by Sophia
+"""
+
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+import os
+
+import pandas as pd
+
+import warnings
+
+from pydeseq2.dds import DeseqDataSet
+from pydeseq2.ds import DeseqStats
+import itertools
+
+from typing import Dict, Tuple
+
+from adjustText import adjust_text
+
+#%% functions
+
+ 
+
+# Helper: build pseudo-bulk matrix for one cluster across all samples
+def build_pseudobulk_matrix(gene_counts, cluster_id):
+    columns = {}
+    rows = []
+
+    for sample_id, df in gene_counts.items():
+        times = df["Time"].dropna().astype(str).unique()
+        if len(times) != 1:
+            raise ValueError(f"{sample_id}: expected one time, got {times}")
+
+        time = times[0]
+        counts = df.groupby("geneName")["total_counts"].sum()
+
+        if counts.sum() == 0:
+            continue
+
+        # One column per actual file—not target + other per file.
+        columns[sample_id] = counts
+        rows.append({
+            "file_id": sample_id,
+            "Time": time,
+            "condition": (
+                "target" if time == str(cluster_id) else "other"
+            ),
+        })
+
+    if not columns:
+        raise ValueError("No nonzero samples found.")
+
+    count_matrix = pd.DataFrame(columns).fillna(0).astype(int)
+    metadata = (
+        pd.DataFrame(rows)
+        .set_index("file_id")
+        .loc[count_matrix.columns]
+    )
+
+    return count_matrix, metadata
+
+# Helper: filter genes by minimum expression in minimum number of samples
+def filter_genes(
+    count_matrix: pd.DataFrame,
+    min_counts: int = 10,
+    min_samples: int = 2,
+) -> pd.DataFrame:
+    """
+    Keep only gene rows where total_counts >= min_counts in at least
+    min_samples pseudo-bulk columns (across both target and other columns).
+    """
+    passes = (count_matrix >= min_counts).sum(axis=1) >= min_samples
+    return count_matrix.loc[passes]
+
+# Main analysis function
+def run_deseq2_one_vs_all(
+    gene_counts: dict,
+    min_counts: int = 10,
+    min_samples: int = 2,
+    n_cpus: int = 1,
+) -> dict:
+
+    # #0. Discover all unique clusters across all samples
+    # all_clusters = sorted(
+    #     {
+    #         time
+    #         for df in gene_counts.values()
+    #         for time in df["Time"].unique()
+    #     }
+    # )
+    all_clusters = sorted(
+            {
+                cluster
+                for df in gene_counts.values()
+                for cluster in df["L1_region_cluster"].unique()
+            }
+        )
+    print(f"[INFO] Found {len(all_clusters)} unique L1_region_cluster(s): {all_clusters}")
+    # Build a global geneID -> geneName lookup (first occurrence wins)changed to suit data set w/o geneID
+    gene_name_map = (
+        pd.concat(list(gene_counts.values()))[["geneName"]]
+        .drop_duplicates("geneName")
+        .set_index("geneName", drop=False)["geneName"]
+    )
+
+
+
+    results_by_cluster = {}
+
+    # 1. Iterate over every cluster (one-vs-all comparison)
+    for cluster_id in all_clusters:
+        print(f"\n{'='*60}")
+        print(f"[CLUSTER] {cluster_id}  ->  target vs. other")
+        print(f"{'='*60}")
+
+        try:
+            # 1a. Build pseudo-bulk count matrix + sample metadata
+            count_matrix, metadata = build_pseudobulk_matrix(gene_counts, cluster_id)
+            print(
+                f"  Raw matrix shape : {count_matrix.shape}  "
+                f"({count_matrix.shape[0]} genes x {count_matrix.shape[1]} pseudo-bulk cols)"
+            )
+
+            # 1b. Guard: both conditions must be present
+            if not {"target", "other"}.issubset(set(metadata["condition"])):
+                print(f"  [SKIP] Missing one or both conditions for cluster '{cluster_id}'.")
+                continue
+
+            # 1c. Filter genes by minimum expression
+            count_matrix_filt = filter_genes(count_matrix, min_counts, min_samples)
+            n_genes = count_matrix_filt.shape[0]
+            print(
+                f"  After filtering  : {n_genes} genes retained "
+                f"(>= {min_counts} counts in >= {min_samples} pseudo-bulk cols)"
+            )
+            if n_genes < 1:
+                print("  [SKIP] No genes passed the expression filter.")
+                continue
+
+            # 1d. Guard: require at least 2 replicates per condition for DESeq2
+            n_target = (metadata["condition"] == "target").sum()
+            n_other  = (metadata["condition"] == "other").sum()
+            if n_target < 2 or n_other < 2:
+                print(
+                    f"  [SKIP] Insufficient replicates "
+                    f"(target={n_target}, other={n_other}); need >= 2 each."
+                )
+                continue
+
+            # 1e. Transpose: DESeq2 expects samples as rows, genes as columns
+            counts_T = count_matrix_filt.T          # shape: pseudo-bulk cols x genes
+            counts_T.index.name = "sample"
+
+            # 1f. Instantiate and fit DeseqDataSet
+            print("  [DESeq2] Fitting NB model ...")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                dds = DeseqDataSet(
+                    counts=counts_T,
+                    metadata=metadata,
+                    design_factors="condition",
+                    ref_level=["condition", "other"],   # "other" is the reference level
+                    n_cpus=n_cpus,
+                    quiet=True,
+                )
+                dds.deseq2()                           # fit NB GLM + estimate dispersions
+
+            # 1g. Wald test: target vs. other
+            print("  [DESeq2] Running Wald test (target vs. other) ...")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                stat_res = DeseqStats(
+                    dds,
+                    contrast=["condition", "target", "other"],
+                    quiet=True,
+                )
+                stat_res.summary()                     # computes p-values + BH-adjusted padj
+
+            # 1h. Extract and annotate results
+            results_df = stat_res.results_df.copy()
+            results_df["geneName"] = results_df.index.map(gene_name_map)
+
+            # Keep canonical columns (only those actually present)
+            keep_cols = [
+                c for c in
+                ["baseMean", "log2FoldChange", "lfcSE", "stat", "pvalue", "padj", "geneName"] #used to be geneID too -S
+                if c in results_df.columns
+            ]
+            results_df = results_df[keep_cols]
+
+            n_sig = int((results_df["padj"] < 0.05).sum()) if "padj" in results_df else 0
+            print(f"  [DONE]  {len(results_df)} genes tested; {n_sig} significant at padj < 0.05")
+
+            results_by_cluster[cluster_id] = results_df
+
+        except Exception as exc:
+            print(f"  [ERROR] Cluster '{cluster_id}' failed with: {exc}")
+            continue
+
+    print(f"\n[COMPLETE] Results stored for {len(results_by_cluster)} cluster(s).")
+    return results_by_cluster
+
+def _build_pseudobulk_for_pair(
+    gene_counts: dict,
+    cluster_a,
+    cluster_b,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Build a pseudobulk count matrix for two clusters across all samples.
+    Each sample contributes two columns: <sample>_<cluster_a> and <sample>_<cluster_b>.
+    Returns:
+        counts_df: genes x (2*n_samples) DataFrame
+        metadata_df: DataFrame with 'condition' column (cluster_a or cluster_b)
+    """
+    col_data = {}
+    for sample_id, df in gene_counts.items():
+        for cluster in (cluster_a, cluster_b):
+            #mask = df["L1_region_cluster"] == cluster
+            # Aggregate counts per gene for this cluster in this sample
+            subset = df.groupby("geneName")["total_counts"].sum()
+            col_name = f"{sample_id}_{cluster}"
+            col_data[col_name] = subset
+    counts_df = pd.DataFrame(col_data).fillna(0).astype(int)
+    # Metadata: which cluster does each column represent?
+    metadata_df = pd.DataFrame({
+        "condition": [
+            cluster_a if col.endswith(f"_{cluster_a}") else cluster_b
+            for col in counts_df.columns
+        ]
+    }, index=counts_df.columns)
+    return counts_df, metadata_df
+
+
+def run_deseq2_all_vs_all(
+    gene_counts: dict,
+    min_counts: int = 10,
+    min_samples: int = 2,
+    n_cpus: int = 1,
+) -> Dict[Tuple, pd.DataFrame]:
+   
+    from pydeseq2.dds import DeseqDataSet
+    from pydeseq2.ds import DeseqStats
+
+    # 1. Discover all unique clusters
+    all_clusters = sorted({
+        cluster for df in gene_counts.values() for cluster in df["L1_region_cluster"].unique()
+    })
+
+    #2. Build geneID -> geneName map (for annotation) changed to suit data set w/o geneID
+    gene_name_map = (
+        pd.concat(list(gene_counts.values()))[["geneName"]]
+        .drop_duplicates("geneName")
+        .set_index("geneName", drop=False)["geneName"]
+    )
+
+    results = {}
+    for cluster_a, cluster_b in itertools.combinations(all_clusters, 2):
+        print(f"\n=== {cluster_a} vs {cluster_b} ===")
+        try:
+            # 3. Build pseudobulk matrix for this pair
+            count_matrix, metadata = _build_pseudobulk_for_pair(gene_counts, cluster_a, cluster_b)
+            # 4. Filter genes
+            count_matrix_filt = filter_genes(count_matrix, min_counts, min_samples)
+            if count_matrix_filt.shape[0] == 0:
+                print("  [SKIP] No genes pass filter.")
+                continue
+            # 5. Ensure ≥2 replicates per condition
+            counts_t = count_matrix_filt.T
+            cond_counts = metadata.loc[counts_t.index, "condition"].value_counts()
+            if cond_counts.get(cluster_a, 0) < 2 or cond_counts.get(cluster_b, 0) < 2:
+                print(f"  [SKIP] Not enough replicates: {dict(cond_counts)}")
+                continue
+            meta_aligned = metadata.loc[counts_t.index].copy()
+            meta_aligned["condition"] = meta_aligned["condition"].astype(str)
+            # 6. Fit DESeq2 (cluster_b is reference)
+            dds = DeseqDataSet(
+                counts=counts_t,
+                metadata=meta_aligned,
+                design_factors="condition",
+                ref_level=["condition", str(cluster_b)],
+                n_cpus=n_cpus,
+                quiet=True,
+            )
+            dds.deseq2()
+            # 7. Wald test: cluster_a vs cluster_b
+            stat_res = DeseqStats(
+                dds,
+                contrast=["condition", str(cluster_a), str(cluster_b)],
+                n_cpus=n_cpus,
+                quiet=True,
+            )
+            stat_res.summary()
+            res_df = stat_res.results_df.copy()
+            # res_df.index.name="geneName"
+            res_df["geneName"] = res_df.index.map(gene_name_map)
+            res_df=res_df.reset_index()
+            results[(cluster_a, cluster_b)] = res_df
+            n_sig = (res_df["padj"] < 0.05).sum() if "padj" in res_df else 0
+            print(f"  [DONE] {len(res_df)} genes tested; {n_sig} significant at padj < 0.05")
+        except Exception as exc:
+            print(f"  [ERROR] {cluster_a} vs {cluster_b}: {exc}")
+            continue
+    print(f"\n[COMPLETE] Results stored for {len(results)} cluster pairs.")
+    return results
+
+
+def plot_volcano_grid_1_to_rest(
+    results_by_cluster,
+    plot_dir,
+    padj_thresh=0.05,
+    log2fc_thresh=1,
+    n_annotate=30,
+    figsize=(8, 7),
+):
+    """
+    For each cluster, generate a volcano plot (cluster vs. all others) and save as a PDF.
+    """
+    os.makedirs(plot_dir, exist_ok=True)
+    clusters = sorted(results_by_cluster.keys())
+    num=0
+    for cluster in clusters:
+        fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+        df = results_by_cluster[cluster].copy()
+        df['padj'] = df['padj'].replace(0, 1e-300)
+        df['neglog10padj'] = -np.log10(df['padj'])
+
+        # Significance masks
+        sig_up   = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] >  log2fc_thresh)
+        sig_down = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] < -log2fc_thresh)
+        nonsig   = ~(sig_up | sig_down)
+
+        # Scatter plots
+        ax.scatter(df.loc[nonsig,   'log2FoldChange'], df.loc[nonsig,   'neglog10padj'],
+                   c='gray',  s=10, alpha=0.5, label='Not significant')
+        ax.scatter(df.loc[sig_up,   'log2FoldChange'], df.loc[sig_up,   'neglog10padj'],
+                   c='red',   s=15, alpha=0.7, label='Up-regulated')
+        ax.scatter(df.loc[sig_down, 'log2FoldChange'], df.loc[sig_down, 'neglog10padj'],
+                   c='blue',  s=65, alpha=0.7, label='Down-regulated')
+        #addition by Sophia to annotate Piezo1 counts
+        Piezo1points=df[df["geneName"]=="Piezo1"]
+        if not Piezo1points.empty:
+            ax.scatter(Piezo1points["log2FoldChange"], Piezo1points["neglog10padj"],
+                       c="yellow", s=25, alpha=0.85, label="Piezo1")
+     
+
+        # Annotate top N significant genes
+        texts = []
+        for _, row in df[sig_up].sort_values('padj').head(n_annotate).iterrows():
+            texts.append(ax.text(row['log2FoldChange'], row['neglog10padj'],
+                                 row['geneName'], color='black',  fontsize=8))
+        for _, row in df[sig_down].sort_values('padj').head(n_annotate).iterrows():
+            texts.append(ax.text(row['log2FoldChange'], row['neglog10padj'],
+                                 row['geneName'], color='black', fontsize=8))
+
+        adjust_text(texts, ax=ax,
+                    arrowprops=dict(arrowstyle='-', color='black', lw=0.5),
+                    only_move={'points': 'y', 'texts': 'y'})
+
+        # Threshold lines
+        ax.axhline(-np.log10(padj_thresh), color='black', linestyle='--', lw=1)
+        ax.axvline( log2fc_thresh,          color='black', linestyle='--', lw=1)
+        ax.axvline(-log2fc_thresh,          color='black', linestyle='--', lw=1)
+
+        ax.set_title(f' {cluster} vs All', fontsize=14)
+        ax.set_xlabel('log2(Fold Change)')
+        ax.set_ylabel('-log10(padj)')
+        ax.legend(loc='upper right', fontsize=8, frameon=False)
+        out_path = os.path.join(plot_dir, f'volcano_plot_cluster_{num}_vs_all.pdf')
+        num=num+1
+        fig.savefig(out_path, dpi=150)
+        plt.close(fig)
+        print(f"  Saved: {out_path}")
+
+    print(f"\nAll {len(clusters)} cluster-vs-all volcano plots saved to: {plot_dir}")
+
+def plot_volcano_grid_pairs(
+    results_by_cluster,
+    plot_dir,
+    padj_thresh=0.05,
+    log2fc_thresh=1,
+    n_annotate=30,
+    figsize=(8, 7),
+):
+    """
+    For each cluster pair, generate a volcano plot and save as a PDF.
+    """
+    os.makedirs(plot_dir, exist_ok=True)
+    clusters = sorted(results_by_cluster.keys())
+    pairwise_comparisons = [(c1, c2) for c1 in clusters for c2 in clusters if c1 != c2]
+
+    for cluster1, cluster2 in pairwise_comparisons:
+        fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+        df = results_by_cluster[cluster1].copy()
+        df['padj'] = df['padj'].replace(0, 1e-300)
+        df['neglog10padj'] = -np.log10(df['padj'])
+
+        # Significance masks
+        sig_up   = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] >  log2fc_thresh)
+        sig_down = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] < -log2fc_thresh)
+        nonsig   = ~(sig_up | sig_down)
+
+        # Scatter plots
+        ax.scatter(df.loc[nonsig,   'log2FoldChange'], df.loc[nonsig,   'neglog10padj'],
+                   c='gray',  s=10, alpha=0.5, label='Not significant')
+        ax.scatter(df.loc[sig_up,   'log2FoldChange'], df.loc[sig_up,   'neglog10padj'],
+                   c='red',   s=15, alpha=0.7, label='Up-regulated')
+        ax.scatter(df.loc[sig_down, 'log2FoldChange'], df.loc[sig_down, 'neglog10padj'],
+                   c='blue',  s=15, alpha=0.7, label='Down-regulated')
+        #addition by Sophia to annotate Piezo1 counts
+        Piezo1points=df[df["geneName"]=="Piezo1"]
+        if not Piezo1points.empty:
+            ax.scatter(Piezo1points["log2FoldChange"], Piezo1points["neglog10padj"],
+                       c="yellow", s=25, alpha=0.85, label="Piezo1")
+        # Annotate top N significant genes
+        texts = []
+        for _, row in df[sig_up].sort_values('padj').head(n_annotate).iterrows():
+            texts.append(ax.text(row['log2FoldChange'], row['neglog10padj'],
+                                 row['geneName'], color='red',  fontsize=8))
+        for _, row in df[sig_down].sort_values('padj').head(n_annotate).iterrows():
+            texts.append(ax.text(row['log2FoldChange'], row['neglog10padj'],
+                                 row['geneName'], color='blue', fontsize=8))
+        adjust_text(texts, ax=ax,
+                    arrowprops=dict(arrowstyle='-', color='black', lw=0.5),
+                    only_move={'points': 'y', 'texts': 'y'})
+
+        # Threshold lines
+        ax.axhline(-np.log10(padj_thresh), color='black', linestyle='--', lw=1)
+        ax.axvline( log2fc_thresh,          color='black', linestyle='--', lw=1)
+        ax.axvline(-log2fc_thresh,          color='black', linestyle='--', lw=1)
+
+        ax.set_title(f' {cluster1} vs {cluster2}', fontsize=14)
+        ax.set_xlabel('log2(Fold Change)')
+        ax.set_ylabel('-log10(padj)')
+        ax.legend(loc='upper right', fontsize=8, frameon=False)
+
+        out_path = os.path.join(plot_dir, f'volcano_plot_cluster_{cluster1}_vs_{cluster2}.pdf')
+        fig.savefig(out_path, dpi=150)
+        plt.close(fig)
+        print(f"  Saved: {out_path}")
+
+    print(f"\nAll {len(pairwise_comparisons)} pairwise volcano plots saved to: {plot_dir}")
+
+
+
+# #%% Settings
+
+
+# hpa_protein_coding = '/Users/jan/Dropbox/experiments/HPA_protein_coding_genes.csv' # ensembl ID is geneID and gene name is geneName
+
+# # hexbin settings
+# desired_bin_width = 50 # Keep this do not change bins are generated using 100 or 50
+# genes_included = 'protein_coding' # protein_coding or all
+
+
+# DEG analysis
+MIN_COUNT   = 10   # minimum count per gene per sample to keep a gene
+MIN_SAMPLES = 2    # minimum number of samples that must meet MIN_COUNT
+
+# region_clusters_exclude = [] #If there is a BG cluster indicate this here
+# sample_list = ['2026_032', '2026_028'] # you could change this but also adjust the column and row layout
+
+# gene_selection = 'protein_coding' # or 'all'
+
+# hexbin_folder = '/Users/jan/Dropbox/experiments/human_cortex_cite_seq/hexbin_data'
+plot_dir = '/Users/saga/Documents/Sophia/Figures/Cluster 8/'
+os.makedirs(plot_dir, exist_ok=True)
+
+# # Initialize the hexbin_dict
+# hexbin_dict = {}
+# for sample in sample_list:
+#     file_path = os.path.join(hexbin_folder, f"{sample}_hexbin_{desired_bin_width}.csv.gz")
+#     try:
+#         df = pd.read_csv(file_path)
+#         # Add the DataFrame to the hexbin_dict with the sample name as the key
+#         #hexbin_dict[sample] = df
+#     except Exception as e:
+#         print(f"Error loading file {file_path}: {e}")
+
+
+#     if genes_included == 'protein_coding':
+#         # Load protein coding genes
+#         protein_coding_genes = pd.read_csv(hpa_protein_coding)
+#         df = pd.merge(
+#             df,
+#             protein_coding_genes,
+#             on=["geneID", "geneName"],
+#             how="inner"  # Keep only rows that match in both DataFrames
+#         )
+
+#     hexbin_dict[sample] = df[~df['L1_region_cluster'].isin(region_clusters_exclude)].copy()  
+
+
+# # Remove BG Region_clusters
+# bin_statistics = {}
+# for sample, df in hexbin_dict.items():
+#         # Group by 'L1_region_cluster' and calculate the required metrics
+#         bin_totals = (
+#             df.groupby(["L1_region_cluster", "hexbin_id"], observed=True)["MIDCount"]
+#             .sum()
+#             .reset_index(name="bin_total")
+#         )
+
+#         cluster_stats = (
+#             bin_totals.groupby("L1_region_cluster", observed=True)["bin_total"]
+#             .agg(median_bin_counts="median", mean_bin_counts="mean")
+#             .reset_index()
+#         )
+       
+#         gene_counts = (
+#             df.groupby('L1_region_cluster', observed=True)
+#             .agg(
+#                 area=('hexbin_id', 'nunique'),
+#                 gene_count=('geneID', 'nunique'),
+#                 total_counts=('MIDCount', 'sum'),
+#             )
+#             .reset_index()
+#         )
+
+#         bin_statistics[sample] = pd.merge(gene_counts, cluster_stats, on='L1_region_cluster', how='left')
+
+# Aggregate gene counts per sample and cluster ---
+from SophiaDGE import bigdict
+
+gene_counts = {}
+for sample, df in bigdict.items():
+    gene_totals = (
+        df.groupby(['geneName', 'L1_region_cluster'], as_index=False)['MIDCount']
+          .sum()
+          .rename(columns={'MIDCount': 'total_counts'})  # <-- Use 'total_counts' for downstream compatibility
+    )
+    # Ensure cluster IDs are int (not np.int64)
+    gene_totals['L1_region_cluster'] = gene_totals['L1_region_cluster'].astype(int)
+    gene_totals["Time"]=str(sample)[64:67]
+    gene_counts[sample]=gene_totals
+
+
+
+# Run DESeq2 one-vs-all ---
+results_by_cluster = run_deseq2_one_vs_all(
+    gene_counts,          # dict of DataFrames with 'total_counts'
+    min_counts=10,        # expression threshold
+    min_samples=2,        # min pseudo-bulk cols above threshold
+    n_cpus=1,             # parallelism for DeseqDataSet
+)
+
+# Run DESeq2 one-vs-one ---
+results_by_pair = run_deseq2_all_vs_all(
+    gene_counts,
+    min_counts=10,
+    min_samples=2,
+    n_cpus=1,
+)
+
+# Save significant DEGs
+one_vs_all_frames = []
+for cluster_key, df in results_by_cluster.items():
+    # Convert np.int64 keys to plain Python int for clean string formatting
+    cluster_label = str(cluster_key)
+
+    # Filter for statistically significant genes (padj < 0.05),
+    # dropping rows where padj is NaN (common in DESeq2 outputs)
+    sig = df[df["padj"] < 0.05].copy()
+
+    if sig.empty:
+        print(f"[one_vs_all] Cluster {cluster_label}: no significant genes — skipping.")
+        continue
+
+    # # Reset index so 'geneName' becomes a regular column
+    # sig = sig.reset_index()
+
+    # Tag each row with its comparison label and analysis source
+    sig["comparison"] = cluster_label
+    sig["source"]     = "one_vs_all"
+
+    one_vs_all_frames.append(sig)
+    print(f"[one_vs_all] Cluster {cluster_label}: {len(sig):,} significant genes collected.")
+
+
+one_vs_one_frames = []
+
+for pair_key, df in results_by_pair.items():
+    # Convert tuple (clusterA, clusterB) to "A_vs_B"
+    pair_label = "_vs_".join(str(int(k)) for k in pair_key)
+
+    # Filter for padj < 0.05 (NaN rows are excluded automatically by strict comparison)
+    sig = df[df["padj"] < 0.05].copy()
+
+    if sig.empty:
+        print(f"[one_vs_one] Pair {pair_label}: no significant genes — skipping.")
+        continue
+
+    # # Reset index so 'geneName' becomes a regular column
+    # sig = sig.reset_index()
+
+    # Tag each row with its comparison label and analysis source
+    sig["comparison"] = pair_label
+    sig["source"]     = "one_vs_one"
+
+    one_vs_one_frames.append(sig)
+    print(f"[one_vs_one] Pair {pair_label}: {len(sig):,} significant genes collected.")
+
+all_frames = one_vs_all_frames + one_vs_one_frames
+
+if not all_frames:
+    raise ValueError(
+        "No significant DESeq2 results found (padj < 0.05) in either dictionary. "
+        "Check that your DataFrames contain a 'padj' column and have valid values."
+    )
+
+combined_df = pd.concat(all_frames, axis=0, ignore_index=True)
+
+priority_cols = ["geneName", "source", "comparison"]
+other_cols    = [c for c in combined_df.columns if c not in priority_cols]
+combined_df   = combined_df[priority_cols + other_cols]
+
+
+output_path = os.path.join(plot_dir, "significant_deseq2_results.csv")
+combined_df.to_csv(output_path, index=False)
+
+
+
+
+# For 1-vs-all volcano plots:
+plot_volcano_grid_1_to_rest(
+    results_by_cluster=results_by_cluster,
+    plot_dir=plot_dir,  # e.g., "volcano_1_to_rest"
+    padj_thresh=0.05,
+    log2fc_thresh=1,
+    n_annotate=20,
+    figsize=(6, 6),
+)
+
+# For all pairwise volcano plots:
+plot_volcano_grid_pairs(
+    results_by_cluster=results_by_cluster,
+    plot_dir=plot_dir,  # e.g., "volcano_pairs"
+    padj_thresh=0.05,
+    log2fc_thresh=1,
+    n_annotate=20,
+    figsize=(6, 6),
+)
+#
