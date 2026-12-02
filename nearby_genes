@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Oct 14 11:00:50 2026
+
+@author: Sophia
+"""
+#%% this cell was written by Jan
+import pandas as pd
+import anndata 
+from scipy import sparse
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+region_id_column = 'L1_region_cluster'
+input_path = r"/Users/saga/Documents/Sophia/spatial_h5ad new/D1/C-D1-5_gem.h5ad" 
+adata_gem = anndata.read_h5ad(input_path) 
+    
+
+# Extract gene names
+gene_names = adata_gem.var['geneName'].to_numpy()
+
+
+# Extract x and y from obsm['spatial'] and convert to integers
+xy = adata_gem.obsm['spatial']
+x = xy[:, 0].astype(int)
+y = xy[:, 1].astype(int)
+
+# Add x and y to obs DataFrame
+obs_df = adata_gem.obs.copy()
+obs_df['x'] = x
+obs_df['y'] = y
+obs_df = obs_df.reset_index()
+
+# Convert X to COO format for efficient row/col/value extraction
+X = adata_gem.X.tocoo() if sparse.issparse(adata_gem.X) else sparse.coo_matrix(adata_gem.X)
+
+# Build the DataFrame
+spatial_df = pd.DataFrame({
+    'geneName': gene_names[X.col],
+    'x': obs_df.loc[X.row, 'x'].values,
+    'y': obs_df.loc[X.row, 'y'].values,
+    region_id_column: obs_df.loc[X.row, region_id_column].values,
+    'MIDCount': X.data
+})
+
+#%% the rest written by Sophia
+#filtering df for L1 region cluster (smaller sample)
+df=spatial_df[spatial_df["L1_region_cluster"]==8]
+#filtering df for the Piezo1 hits in L1_region_cluster 0
+Piezo1_0=df[df["geneName"]=="Piezo1"]
+#%%
+#making meshgrid of the coordinates
+maxx=max(df["x"])
+minx=min(df["x"])
+numx= maxx-minx+1
+maxy=max(df["y"])
+miny=min(df["y"])
+numy= maxy-miny+1
+xcoord= np.linspace(minx, maxx, numx)
+ycoord=np.linspace(miny, maxy, numy)
+xcoords, ycoords=np.meshgrid(xcoord, ycoord)
+#making array containing xy coordinates of Piezo1
+Piezo1pos=Piezo1_0[["x","y"]].values
+#for each Piezo1, remove a circle around xy coord and give circle an index
+radius=5
+
+for xpos, ypos in Piezo1pos:
+    distance=np.sqrt((xcoords-xpos)**2 + (ycoords-ypos)**2)
+    outside= distance > radius
+    xcoords=np.ma.array(xcoords, mask=~outside)
+    ycoords=np.ma.array(ycoords, mask=~outside)
+
+
+plot=plt.scatter(xcoords, ycoords, s=0.004)
+plt.show()
+
+#getting the Piezo1 + neighbors coordinates
+mask=np.ma.getmaskarray(xcoords)
+neighbors=np.where(mask!=0)
+freshx, freshy=np.meshgrid(xcoord, ycoord)
+
+#nx2 array, each row contains xy coordinate
+xylocations=pd.DataFrame({"x": freshx[neighbors],"y": freshy[neighbors]})
+
+#creating df that contains the genes near Piezo1
+matches=pd.merge(df, xylocations, how='inner', on=["x", "y"])
+sortedmatches=matches.groupby("geneName")["MIDCount"].sum()
+#%% thinking about significance of gene associations
+sorteddf=df[df["geneName"].isin(matches["geneName"])]
+sorteddf=sorteddf.groupby("geneName")["MIDCount"].sum()
+sortedpercent=sortedmatches/sorteddf
+sortedpercent=sortedpercent.sort_values(ascending=False)
+#Shuffling the geneName to gauge significance of genes near Piezo1
+randdict={}
+for x in range(0, 20, 1):
+    randomdf= df.copy()
+    randomdf['geneName']= np.random.permutation(df['geneName'].values)
+    randommatches=pd.merge(randomdf, xylocations, how='inner', on=["x", "y"])
+    randomdf=randomdf[randomdf["geneName"].isin(randommatches["geneName"])]
+    randommatches=randommatches.groupby("geneName")["MIDCount"].sum()
+    randomdf=randomdf.groupby("geneName")["MIDCount"].sum
+    randompercents=randommatches/randomdf
+    randompercents=randompercents.sort_values(ascending=False)
+    randdict[x]=randompercents
