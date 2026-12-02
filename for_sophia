@@ -1,0 +1,51 @@
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Mon Aug 31 19:58:32 2026
+
+@author: jan
+edited by Sophia
+"""
+import pandas as pd
+import anndata 
+from scipy import sparse
+        
+        
+        
+region_id_column = 'L1_region_cluster'
+
+#input a list of files and empty dictionary to get out dictionary containing spatial dataframes
+def spatial_dict(files, mtdict): 
+    for filename in files:
+        input_path = filename
+        adata_gem = anndata.read_h5ad(input_path) 
+                    
+        
+         # Extract gene names
+        gene_names = adata_gem.var['geneName'].to_numpy()
+        
+                # Extract x and y from obsm['spatial'] and convert to integers
+        xy = adata_gem.obsm['spatial']
+        x = xy[:, 0].astype(int)
+        y = xy[:, 1].astype(int)
+        
+                # Add x and y to obs DataFrame
+        obs_df = adata_gem.obs.copy()
+        obs_df['x'] = x
+        obs_df['y'] = y
+        obs_df = obs_df.reset_index()
+                # Convert X to COO format for efficient row/col/value extraction
+        X = adata_gem.X.tocoo() if sparse.issparse(adata_gem.X) else sparse.coo_matrix(adata_gem.X)
+                # Build the DataFrame
+        spatial_df = pd.DataFrame({
+             'geneName': gene_names[X.col],
+             'x': obs_df.loc[X.row, 'x'].values,
+             'y': obs_df.loc[X.row, 'y'].values,
+             region_id_column: obs_df.loc[X.row, region_id_column].values,
+             #'hemi': obs_df.loc[X.row, 'hemisphere'].astype(str).values,
+             'MIDCount': X.data, 
+                })
+        """appending to dictionary"""
+        mtdict[filename]= spatial_df
+    return mtdict
