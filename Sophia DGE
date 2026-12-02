@@ -1,0 +1,47 @@
+
+19 of 1,278
+(no subject)
+Inbox
+
+Sophia Byrd <sophiabyrd0651771@gmail.com>
+Attachments
+Nov 19, 2026, 3:10 PM (13 days ago)
+to me
+
+
+ 4 Attachments
+  •  Scanned by Gmail
+SophiaDGE.py
+100%
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Mon Sep 28 12:07:03 2026
+
+@author: Sophia
+"""
+#making list of all file paths of interest
+import os
+#import pandas as pd
+foldername="/Users/saga/Documents/Sophia/spatial_h5ad-2" 
+files=os.listdir(foldername)
+#files.remove('.DS_Store')
+filenames=[]
+for file in files:
+    filenames.append(os.path.join(foldername, file))
+filenames.sort()
+#creating spatial_df for all files in filename_dict
+spatial_dfs={}
+from for_sophia import spatial_dict
+bigdict= spatial_dict(filenames, spatial_dfs)
+
+#selecting for 0 and 8
+for key, spatdf in bigdict.items():
+    filtereddf=spatdf[spatdf["L1_region_cluster"==8]]
+    #filtereddf=spatdf[spatdf["L1_region_cluster"].isin([0,8])]
+    # filtereddf0=spatdf[spatdf['L1_region_cluster']==0]
+    # filtereddf0=filtereddf0[filtereddf0['hemi']=='contra']
+    # filtereddf=pd.concat([filtereddf0, filtereddf8], ignore_index=True)
+    bigdict[key]=filtereddf
+
+        
