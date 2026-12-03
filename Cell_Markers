@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Nov 25 08:44:04 2026
+
+@author: Sophia
+"""
+import pandas as pd
+import numpy as np
+import os
+#reading the files containing consensus gene associations (for cell type)
+#and spatial associations for Piezo1
+consensus_path="/Users/saga/Documents/Sophia/M2_stroke_consensus_gene_modules.csv"
+consensus=pd.read_csv(consensus_path)
+P1spatial_path= "/Users/saga/Documents/Sophia/M3_explorer_package/results/Piezo1/Piezo1_C_D1_Niche_0_contra.csv"
+P1spatial=pd.read_csv(P1spatial_path)
+
+#creating a dictionary with gene groups associated with different cell types
+cell_markers={}
+for x in range(0, 111, 1):
+    cellgroup=consensus[consensus["gene_module"]==x]
+    cell_markers[x]=cellgroup["geneName"]
+#finding average z score for each gene group's association with Piezo1
+averages= []
+for entry in cell_markers:
+    P1compare=P1spatial[P1spatial["gene"].isin(cell_markers[entry])]
+    average=P1compare["z_sym"].mean()
+    averages.append(average)
+    
+results=pd.DataFrame({
+    "geneGroup": pd.Series(range(0,111,1)),
+    "geneNames": cell_markers,
+    "avg_z_sym": pd.Series(averages)})
+
+results=results.sort_values("avg_z_sym", ascending=False)
+output_path= "/Users/saga/Documents/Sophia/Spatial Associations/D1 0_contra" 
+results.to_csv(output_path)
+
+#Monte Carlo simulation to test for FEWRs
+#associations with Piezo1 for random gene groups with n= #genes in consensus gene modules
+repetitions= 1000
+randmeans=np.zeros((111, repetitions))
+for x in np.arange(0, repetitions, 1):
+    for entry in cell_markers:
+        random=P1spatial.sample(n=len(cell_markers[entry]))
+        randavg=random["z_sym"].mean()
+        randmeans[entry, x]=randavg
+#statistics from the Monte Carlo simulation
+randomstats=np.zeros((111, 3))
+count=0
+for row in randmeans:
+    randomstats[count,0]=np.mean(row)
+    randomstats[count,1]=np.std(row)
+    randomstats[count,2]=np.var(row)
+    count=count+1
+    
+#comparing observed and expected avg z score based on randomstats for significance
+foldername="/Users/saga/Documents/Sophia/Spatial Associations" 
+files=os.listdir(foldername)
+filenames=[]
+for file in files:
+    filenames.append(os.path.join(foldername, file))
+filenames.sort()
+
+for file in filenames:
+    observed=pd.read_csv(file, index_col=0)
+    observed=observed.sort_values("geneGroup")
+    adj_z=observed["avg_z_sym"]-randomstats[:, 0]/randomstats[:,1]
+    observed=observed.sort_values("z adj", ascending=False)
+    observed.to_csv(file)
+    
+look=pd.read_csv(filenames[4])
+print(filenames[4])
+
+#saving the random simulation
+randmean=pd.DataFrame(randmeans)
+randmean.to_csv("/Users/saga/Documents/Sophia/Spatial Associations/Random Simulation Means")
+#%% Looking at counts for gene groups to see how cell type changes over time in lesion
+celltypes=np.zeros(111)
+for entry in cell_markers:
+    P1compare=P1spatial[P1spatial["gene"].isin(cell_markers[entry])]
+    tempsum=P1compare["detections"].sum()
+    celltypes[entry]=tempsum
+celltypes=pd.Series(celltypes)
+celltypes.to_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/C_D1_Niche_8_ipsi")
+#%% Finding percent differences for each of the cell groups across the days
+changes=pd.DataFrame({"% Change from D1 to D3": [],
+                     "% Change from D3 to D7": [],
+                     "% Change from D1 to D7": []})
+D1=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/C_D1_Niche_8_ipsi",index_col=0)
+D3=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/C_D3_Niche_8_ipsi",index_col=0)
+D7=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/C_D7_Niche_8_ipsi",index_col=0)
+changecell={"D1":D1,"D3": D3, "D7":D7}
+
+for row in D1:
+    changes["% Change from D1 to D3"]=(changecell["D3"] - changecell["D1"])/changecell["D1"]
+    changes["% Change from D3 to D7"]=(changecell["D7"] - changecell["D3"])/changecell["D3"]
+    changes["% Change from D1 to D7"]=(changecell["D7"] - changecell["D1"])/changecell["D1"]
+changes.to_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/changes")
+#%% Finding genes spatially associated with Piezo1 at each point in time
+Piezo_1_path="/Users/saga/Documents/Sophia/M3_explorer_package/results/Piezo1/Piezo1_C_D1_Niche_0_contra.csv"
+Piezo_1=pd.read_csv(Piezo_1_path)
+sigP1=Piezo_1[Piezo_1["sig_bonferroni"]==True]
+sigP1.to_csv("/Users/saga/Documents/Sophia/Spatial Associations/Individual Gene Spatial Associations/Piezo1_C_D1_Niche_0_contra")
+#%%
