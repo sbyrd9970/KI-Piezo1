@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Nov 25 14:08:06 2026
+
+@author: saga
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+
+
+Piezo=pd.read_csv("/Users/saga/Documents/Sophia/DEG_Sophia/Piezo_summary_all_timepoints.csv")
+Piezo1=Piezo[Piezo["gene"]=="Piezo1"]
+Piezo1sig=Piezo1["log2FoldChange_8vs0"]
+hours=np.array([3, 6, 12, 24, 72, 168, 336, 672])
+annotations=["H3", "H6", "H12", "D1", "D3", "D7", "D14", "D28"]
+loghours=np.log2(hours)
+#performign a curve fit
+f=np.polyfit(loghours, Piezo1["log2FoldChange_8vs0"], 6)
+linspace=np.linspace(loghours[0], loghours[-1], 1000)
+sampley= f[0]*linspace**6 + f[1]*linspace**5 + f[2]*linspace**4 + f[3]*linspace**3 + f[4]*linspace**2 + f[5]*linspace + f[6]
+
+#plotting the data with significance bars
+def sig_bar(graph, time1, time2, y1, y2, color):
+    yoffset=0.1
+    if y1<y2:
+        plt.plot([time1, time1, time2, time2], [y1, y2+yoffset, y2+yoffset, y2], color= color, linewidth=0.5)
+        plt.text((time1+time2)/2, y2+ yoffset, "*" , color=color)
+    else:
+        plt.plot([time1, time1, time2, time2], [y1, y1+yoffset, y1+yoffset, y2], color=color, linewidth=0.5)
+        plt.text((time1+time2)/2, y1+ yoffset, "*", color=color)
+thegraph=plt.scatter(loghours, Piezo1["log2FoldChange_8vs0"], label="Significant data points")
+plt.plot(linspace, sampley, ":" , label="Projected continuous profile based on data")
+#upregulation H3 to D1
+sig_bar(thegraph,loghours[0], loghours[3],Piezo1sig[0], Piezo1sig[6], color="r")
+#downregulation D1 to D7
+sig_bar(thegraph,loghours[3], loghours[5],Piezo1sig[6], Piezo1sig[10], color="b")
+#downregulation D3 to D7
+sig_bar(thegraph,loghours[4], loghours[5],Piezo1sig[8], Piezo1sig[10], color="b")
+#downregulation D3 to D14
+sig_bar(thegraph,loghours[4], loghours[6],Piezo1sig[8], Piezo1sig[12], color="b")
+plt.title("Change in Piezo1 Expression in the Lesion (L1_region_cluster 8) relative to \n" 
+          "Control (contralateral L1_region_cluster 0) over Time")
+plt.xlabel("Time (Log2 hours)")
+plt.ylabel("log2 Fold Change 8 vs 0")
+for xi, yi, text in zip(loghours, Piezo1sig, annotations):
+    plt.annotate(text, xy=(xi, yi), xycoords='data', xytext=(5,0), 
+                 fontsize= 8, textcoords='offset points')
+plt.legend()
+plt.show()
+
+    
+#%% function edited from Jan to annotate the volcano plots with a gene list
+def plot_volcano_grid_pairs(
+    dataframe,cluster1name, cluster2name, genelist,genelistname,
+    plot_dir,
+    padj_thresh=0.05,
+    log2fc_thresh=1,
+    n_annotate=30,
+    figsize=(8, 7),
+):
+    """
+    For each cluster pair, generate a volcano plot and save as a PDF.
+    """
+    os.makedirs(plot_dir, exist_ok=True)
+    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    df = dataframe[dataframe["comparison"]==cluster1name]
+    df['padj'] = df['padj'].replace(0, 1e-300)
+    df['neglog10padj'] = -np.log10(df['padj'])
+
+    # Significance masks
+    sig_up   = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] >  log2fc_thresh)
+    sig_down = (df['padj'] <= padj_thresh) & (df['log2FoldChange'] < -log2fc_thresh)
+    nonsig   = ~(sig_up | sig_down)
+
+    # Scatter plots
+    ax.scatter(df.loc[nonsig,   'log2FoldChange'], df.loc[nonsig,   'neglog10padj'],
+                   c='gray',  s=10, alpha=0.5, label='Not significant')
+    ax.scatter(df.loc[sig_up,   'log2FoldChange'], df.loc[sig_up,   'neglog10padj'],
+                   c='red',   s=15, alpha=0.7, label='Up-regulated')
+    ax.scatter(df.loc[sig_down, 'log2FoldChange'], df.loc[sig_down, 'neglog10padj'],
+                   c='blue',  s=15, alpha=0.7, label='Down-regulated')
+    #addition by Sophia to annotate Piezo1 counts
+    Piezo1points=df[df["geneName"]=="Piezo1"]
+    if not Piezo1points.empty:
+        ax.scatter(Piezo1points["log2FoldChange"], Piezo1points["neglog10padj"],
+                       c="yellow", s=25, alpha=0.85, label="Piezo1")
+        
+    #annotate the genes in the genelist
+    groupgenes=df[df["geneName"].isin(genelist)]
+    # Annotate top N significant genes
+    ax.scatter(groupgenes["log2FoldChange"], groupgenes["neglog10padj"],
+                   c="green", s=25, alpha=0.85, label= f'M2 Consensus Module {genelistname}')
+    texts = []
+    for _, row in groupgenes.head(n_annotate).iterrows():
+            texts.append(ax.text(row['log2FoldChange'], row['neglog10padj'],
+                                 row['geneName'], color='green',  fontsize=8))
+
+
+
+        # Threshold lines
+    ax.axhline(-np.log10(padj_thresh), color='black', linestyle='--', lw=1)
+    ax.axvline( log2fc_thresh,          color='black', linestyle='--', lw=1)
+    ax.axvline(-log2fc_thresh,          color='black', linestyle='--', lw=1)
+
+    ax.set_title(f' L1 region cluster 8 {cluster1name} vs {cluster2name}', fontsize=14)
+    ax.set_xlabel('log2(Fold Change)')
+    ax.set_ylabel('-log10(padj)')
+    ax.legend(loc='upper right', fontsize=8, frameon=False)
+
+    out_path = os.path.join(plot_dir, f'volcano_{cluster1name}_vs_{cluster2name}_module_{genelistname}.pdf')
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"  Saved: {out_path}")
+
+    print(f"\nPairwise volcano plots saved to: {plot_dir}")
+#%%% Annotating relevant gene groups on the volcano plots comparing 
+#lesion at different times
+
+#creating a dictionary with gene groups associated with different cell types
+consensus=pd.read_csv("/Users/saga/Documents/Sophia/M2_stroke_consensus_gene_modules.csv")
+cell_markers={}
+for x in range(0, 111, 1):
+    cellgroup=consensus[consensus["gene_module"]==x]
+    cell_markers[x]=cellgroup["geneName"]
+    
+#getting the important files
+foldername="/Users/saga/Documents/Sophia/Figures/Significant Time/" 
+files=os.listdir(foldername)
+#files.remove('.DS_Store')
+filenames=[]
+for file in files:
+    filenames.append(os.path.join(foldername, file))
+
+out_path= "/Users/saga/Documents/Sophia/Figures/" 
+choicegroups= [38, 23, 5, 28, 0, 27, 3, 93]
+for file in filenames:
+    data=pd.read_csv(file)
+    name1= file[-11:-8]
+    name2=file[-7:-4]
+    if name1[1]=="0":
+        name1= f'{name1[0]}{name1[2]}-'
+    if name2[1]=="0":
+        name2= f'{name2[0]}{name2[2]}-'
+    for group in choicegroups:
+        name=str(group)
+        plot_volcano_grid_pairs(data, name1, name2, cell_markers[group], name, out_path)
+        
+    
+#%% Plot showing changes in Piezo1-module association and lesion composition
+lesioncomp=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/changes", index_col=0)
+D1pop=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Cell Marker Spatial Associations/D1 8_ipsi")
+D3pop=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Cell Marker Spatial Associations/D3 8_ipsi")
+D7pop=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Cell Marker Spatial Associations/D7 8_ipsi")
+popmark= { "D1": D1pop,
+           "D3": D3pop,
+           "D7": D7pop
+    }
+
+for entry in popmark:
+    popmark[entry]=popmark[entry][popmark[entry]["geneGroup"].isin(choicegroups)]
+    # x= [entry, entry, entry, entry, entry, entry, entry, entry]
+    # graph= plt.scatter(x, popmark[entry]["z adj"], label=popmark[entry]["geneGroup"])
+
+for entry in choicegroups:
+    y=[]
+    for df in popmark:
+        temppop=popmark[df][popmark[df]["geneGroup"]==entry]
+        y.append(temppop["z adj"])
+    plt.plot(["D1", "D3", "D7"], y, label=f'Consensus Module {entry}')
+    plt.scatter(["D1", "D3", "D7"], y)
+plt.xlabel("Time (days)")
+plt.ylabel("Adjusted Z Score")
+plt.title("Piezo1 association to consensus modules over time")
+plt.legend()
