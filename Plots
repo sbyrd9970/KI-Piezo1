@@ -176,3 +176,20 @@ plt.xlabel("Time (days)")
 plt.ylabel("Adjusted Z Score")
 plt.title("Piezo1 association to consensus modules over time")
 plt.legend()
+
+#percent changes in the estimated number of cells in consensus modules over time
+changes= pd.read_csv("/Users/sgb55/Documents/Results/Lesion Composition/changes")
+modules=[38, 23, 5, 28, 0, 27, 3, 93, 87, 30, 49]
+times=["D1", "D3", "D7"]
+changes=changes[changes["Unnamed: 0"].isin(modules)]
+percents={}
+for module in modules:
+    data=np.array([1, 0, 0], dtype=float)
+    temp=np.array(changes[changes["Unnamed: 0"]==module])
+    change1= 1 * temp[0, 0]
+    change1=change1.astype(float)
+    change2= change1 * temp[0,1]
+    change2=change2.astype(float)
+    data[1]=change1
+    data[2]=change2
+    percents[module]=data
