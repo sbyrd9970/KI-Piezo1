@@ -101,6 +101,7 @@ for x in range(0, 20, 1):
     randomdf=randomdf[randomdf["geneName"].isin(randommatches["geneName"])]
     randommatches=randommatches.groupby("geneName")["MIDCount"].sum()
     randomdf=randomdf.groupby("geneName")["MIDCount"].sum
+    #there is a bug here
     randompercents=randommatches/randomdf
     randompercents=randompercents.sort_values(ascending=False)
     randdict[x]=randompercents
