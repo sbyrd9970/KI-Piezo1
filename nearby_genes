@@ -87,7 +87,8 @@ xylocations=pd.DataFrame({"x": freshx[neighbors],"y": freshy[neighbors]})
 #creating df that contains the genes near Piezo1
 matches=pd.merge(df, xylocations, how='inner', on=["x", "y"])
 sortedmatches=matches.groupby("geneName")["MIDCount"].sum()
-#%% thinking about significance of gene associations
+#%% thinking about significance of gene associations roughly by seeing what percentage of each gene 
+#is expressed near Piezo1
 sorteddf=df[df["geneName"].isin(matches["geneName"])]
 sorteddf=sorteddf.groupby("geneName")["MIDCount"].sum()
 sortedpercent=sortedmatches/sorteddf
