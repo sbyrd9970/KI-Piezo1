@@ -46,8 +46,11 @@ spatial_df = pd.DataFrame({
 })
 
 #%% the rest written by Sophia
+##The goal of this script is to identify the genes expressed near Piezo1 on the basis
+##that mRNA transcripts spatially associated with one another are more likely to interact,
+##share functions, and be involved in the same cells
 #filtering df for L1 region cluster (smaller sample)
-df=spatial_df[spatial_df["L1_region_cluster"]==8]
+df=spatial_df[spatial_df["L1_region_cluster"]==0]
 #filtering df for the Piezo1 hits in L1_region_cluster 0
 Piezo1_0=df[df["geneName"]=="Piezo1"]
 #%%
@@ -63,7 +66,7 @@ ycoord=np.linspace(miny, maxy, numy)
 xcoords, ycoords=np.meshgrid(xcoord, ycoord)
 #making array containing xy coordinates of Piezo1
 Piezo1pos=Piezo1_0[["x","y"]].values
-#for each Piezo1, remove a circle around xy coord and give circle an index
+#for each Piezo1, remove a circle around xy coord 
 radius=5
 
 for xpos, ypos in Piezo1pos:
@@ -71,10 +74,6 @@ for xpos, ypos in Piezo1pos:
     outside= distance > radius
     xcoords=np.ma.array(xcoords, mask=~outside)
     ycoords=np.ma.array(ycoords, mask=~outside)
-
-
-plot=plt.scatter(xcoords, ycoords, s=0.004)
-plt.show()
 
 #getting the Piezo1 + neighbors coordinates
 mask=np.ma.getmaskarray(xcoords)
@@ -88,11 +87,13 @@ xylocations=pd.DataFrame({"x": freshx[neighbors],"y": freshy[neighbors]})
 matches=pd.merge(df, xylocations, how='inner', on=["x", "y"])
 sortedmatches=matches.groupby("geneName")["MIDCount"].sum()
 #%% thinking about significance of gene associations roughly by seeing what percentage of each gene 
-#is expressed near Piezo1
+#is expressed near Piezo1 (higher percentage=less likely random)
 sorteddf=df[df["geneName"].isin(matches["geneName"])]
 sorteddf=sorteddf.groupby("geneName")["MIDCount"].sum()
 sortedpercent=sortedmatches/sorteddf
 sortedpercent=sortedpercent.sort_values(ascending=False)
+#doing a true test of randomness: using number of counts for each gene to test whether
+#spatial associations could occur randomly or not
 #Shuffling the geneName to gauge significance of genes near Piezo1
 randdict={}
 for x in range(0, 20, 1):
