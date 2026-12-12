@@ -11,19 +11,23 @@ import numpy as np
 import matplotlib.pyplot as plt
 import os
 
-
+#plotting the log fold change of from the lesion vs contralateral control DGE over time
+#to visualize a Piezo1 expression profile
 Piezo=pd.read_csv("/Users/saga/Documents/Sophia/DEG_Sophia/Piezo_summary_all_timepoints.csv")
 Piezo1=Piezo[Piezo["gene"]=="Piezo1"]
 Piezo1sig=Piezo1["log2FoldChange_8vs0"]
 hours=np.array([3, 6, 12, 24, 72, 168, 336, 672])
 annotations=["H3", "H6", "H12", "D1", "D3", "D7", "D14", "D28"]
 loghours=np.log2(hours)
-#performign a curve fit
+#performign a curve fit in order to visualize a smooth expression profile
+#highest exponent chosen as 6 because that is how many inflections I saw in the scatter plot
 f=np.polyfit(loghours, Piezo1["log2FoldChange_8vs0"], 6)
 linspace=np.linspace(loghours[0], loghours[-1], 1000)
 sampley= f[0]*linspace**6 + f[1]*linspace**5 + f[2]*linspace**4 + f[3]*linspace**3 + f[4]*linspace**2 + f[5]*linspace + f[6]
 
-#plotting the data with significance bars
+#plotting the data with the significance bars from the lesion to lesion DGE tests
+#to visualize whether the Piezo1 lesion profile aligns with the lesion vs control profile
+#(visualized significance bars instead of independent profile because many lesion to lesion results were insignificant)
 def sig_bar(graph, time1, time2, y1, y2, color):
     yoffset=0.1
     if y1<y2:
@@ -54,6 +58,7 @@ plt.show()
 
     
 #%% function edited from Jan to annotate the volcano plots with a gene list
+#to visualize how Piezo1 expression aligned with consensus module genes
 def plot_volcano_grid_pairs(
     dataframe,cluster1name, cluster2name, genelist,genelistname,
     plot_dir,
@@ -151,6 +156,7 @@ for file in filenames:
         
     
 #%% Plot showing changes in Piezo1-module association and lesion composition
+# to understand whether Piezo1-module associations are due to changes in lesion composition
 lesioncomp=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Lesion Composition/changes", index_col=0)
 D1pop=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Cell Marker Spatial Associations/D1 8_ipsi")
 D3pop=pd.read_csv("/Users/saga/Documents/Sophia/Spatial Associations/Cell Marker Spatial Associations/D3 8_ipsi")
@@ -159,12 +165,12 @@ popmark= { "D1": D1pop,
            "D3": D3pop,
            "D7": D7pop
     }
-
+#for each day, plot the Piezo1 association with each consensus module
 for entry in popmark:
     popmark[entry]=popmark[entry][popmark[entry]["geneGroup"].isin(choicegroups)]
     # x= [entry, entry, entry, entry, entry, entry, entry, entry]
     # graph= plt.scatter(x, popmark[entry]["z adj"], label=popmark[entry]["geneGroup"])
-
+#plotting across the days
 for entry in choicegroups:
     y=[]
     for df in popmark:
@@ -178,6 +184,8 @@ plt.title("Piezo1 association to consensus modules over time")
 plt.legend()
 
 #percent changes in the estimated number of cells in consensus modules over time
+#assuming each gene in the consensus module has equal relative abundance in cell,
+#so that a cell is estimated by dividing total counts by number of genes in consensus module
 changes= pd.read_csv("/Users/sgb55/Documents/Results/Lesion Composition/changes")
 modules=[38, 23, 5, 28, 0, 27, 3, 93, 87, 30, 49]
 times=["D1", "D3", "D7"]
