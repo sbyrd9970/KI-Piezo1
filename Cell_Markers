@@ -54,7 +54,7 @@ for row in randmeans:
     randomstats[count,2]=np.var(row)
     count=count+1
     
-#comparing observed and expected avg z score based on randomstats for significance
+#comparing observed and expected avg spatial z score based on randomstats for significance
 foldername="/Users/saga/Documents/Sophia/Spatial Associations" 
 files=os.listdir(foldername)
 filenames=[]
