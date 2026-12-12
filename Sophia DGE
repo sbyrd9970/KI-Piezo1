@@ -20,7 +20,8 @@ spatial_dfs={}
 from for_sophia import spatial_dict
 bigdict= spatial_dict(filenames, spatial_dfs)
 
-#selecting for 0 and 8
+#selecting for 0 and 8 in order to use segmentation of different
+#tissue niches to compare the contralateral control to the lesion
 for key, spatdf in bigdict.items():
     #non hemisphere specific version
     filtereddf=spatdf[spatdf["L1_region_cluster"].isin([0,8])]
