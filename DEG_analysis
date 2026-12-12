@@ -452,79 +452,14 @@ def plot_volcano_grid_pairs(
 
 # #%% Settings
 
-
-# hpa_protein_coding = '/Users/jan/Dropbox/experiments/HPA_protein_coding_genes.csv' # ensembl ID is geneID and gene name is geneName
-
-# # hexbin settings
-# desired_bin_width = 50 # Keep this do not change bins are generated using 100 or 50
-# genes_included = 'protein_coding' # protein_coding or all
-
-
 # DEG analysis
 MIN_COUNT   = 10   # minimum count per gene per sample to keep a gene
 MIN_SAMPLES = 2    # minimum number of samples that must meet MIN_COUNT
 
-# region_clusters_exclude = [] #If there is a BG cluster indicate this here
-# sample_list = ['2026_032', '2026_028'] # you could change this but also adjust the column and row layout
 
-# gene_selection = 'protein_coding' # or 'all'
-
-# hexbin_folder = '/Users/jan/Dropbox/experiments/human_cortex_cite_seq/hexbin_data'
 plot_dir = '/Users/saga/Documents/Sophia/Figures/Cluster 8/'
 os.makedirs(plot_dir, exist_ok=True)
 
-# # Initialize the hexbin_dict
-# hexbin_dict = {}
-# for sample in sample_list:
-#     file_path = os.path.join(hexbin_folder, f"{sample}_hexbin_{desired_bin_width}.csv.gz")
-#     try:
-#         df = pd.read_csv(file_path)
-#         # Add the DataFrame to the hexbin_dict with the sample name as the key
-#         #hexbin_dict[sample] = df
-#     except Exception as e:
-#         print(f"Error loading file {file_path}: {e}")
-
-
-#     if genes_included == 'protein_coding':
-#         # Load protein coding genes
-#         protein_coding_genes = pd.read_csv(hpa_protein_coding)
-#         df = pd.merge(
-#             df,
-#             protein_coding_genes,
-#             on=["geneID", "geneName"],
-#             how="inner"  # Keep only rows that match in both DataFrames
-#         )
-
-#     hexbin_dict[sample] = df[~df['L1_region_cluster'].isin(region_clusters_exclude)].copy()  
-
-
-# # Remove BG Region_clusters
-# bin_statistics = {}
-# for sample, df in hexbin_dict.items():
-#         # Group by 'L1_region_cluster' and calculate the required metrics
-#         bin_totals = (
-#             df.groupby(["L1_region_cluster", "hexbin_id"], observed=True)["MIDCount"]
-#             .sum()
-#             .reset_index(name="bin_total")
-#         )
-
-#         cluster_stats = (
-#             bin_totals.groupby("L1_region_cluster", observed=True)["bin_total"]
-#             .agg(median_bin_counts="median", mean_bin_counts="mean")
-#             .reset_index()
-#         )
-       
-#         gene_counts = (
-#             df.groupby('L1_region_cluster', observed=True)
-#             .agg(
-#                 area=('hexbin_id', 'nunique'),
-#                 gene_count=('geneID', 'nunique'),
-#                 total_counts=('MIDCount', 'sum'),
-#             )
-#             .reset_index()
-#         )
-
-#         bin_statistics[sample] = pd.merge(gene_counts, cluster_stats, on='L1_region_cluster', how='left')
 
 # Aggregate gene counts per sample and cluster ---
 from SophiaDGE import bigdict
